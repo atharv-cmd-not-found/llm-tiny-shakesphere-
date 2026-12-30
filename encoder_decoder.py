@@ -71,13 +71,12 @@ for t in range(block_size):
 
 def get_batch(split):
   data = train if split == 'train' else val_data
-  ix = torch.randint(len(data)-block_size , (batch_size,))
-  x = torch.stack([data[i:i+block_size] for i in ix])
+  ix = torch.randint(len(data)-block_size *2 , (batch_size,)) #Generates random no array that can be used to split data (we are going to divide data into 3 tensors src[prompt tensor](for encoder),tgt[continuation tensor](for decoder),target(for decoder)) 
+  src = torch.stack([data[i:i+block_size] for i in ix]) #This acts a prompt provided to the encoder 
   # Fixed: changed `block_size +1` to `i+1+block_size` to correctly slice relative to each index `i`
-  y = torch.stack([data[i+1:i+1+block_size] for i in ix])
-  x = x.to(device)
-  y = y.to(device) 
-  return x,y
+  tgt = torch.stack([data[i+block_size:i+block_size*2] for i in ix]) #this acts as the continuation of prompt
+  target = torch.stack([data[i+block_size+1:i+block_size*2+1] for i in ix]) #this is the target tensor used to calculate the loss of decoder 
+  return src.to(device),tgt.to(device),target.to(device)
 
 @torch.no_grad()
 def estimated_loss():
@@ -107,7 +106,25 @@ class Block(nn.Module):
     x = x + self.sa(self.ln1(x))
     x = x + self.ffwd(self.ln2(x))
     return x
-  
+
+class Cross_Headed_Attention(nn.Module):
+  def __init__(self,n_embd,head_size):
+    super().__init__()
+    self.query = nn.Linear(n_embd,head_size,bias=False)
+    self.key = nn.Linear(n_embd,head_size,bias=False)
+    self.value = nn.Linear(n_embd,head_size,bias=False)
+    self.dropout = nn.Dropout(dropout)
+  def forward(self,x,enc_out):
+      k = self.key(enc_out)
+      v = self.value(enc_out)
+      q = self.query(x)
+
+      wei = (q @ k.transpose(-2,-1))*(k.shape[-1]**-0.5)
+      wei = F.softmax(wei,dim=-1)
+      wei = self.dropout(wei)
+      out = wei @ v 
+      return out  
+
 class Multi_Headed_Attention(nn.Module):
 
   def __init__(self,num_heads,head_size,type):
@@ -140,8 +157,6 @@ class encoder_Head(nn.Module):
         self.key = nn.Linear(n_embd,head_size,bias=False)
         self.query = nn.Linear(n_embd,head_size,bias= False)
         self.value = nn.Linear(n_embd,head_size,bias=False)
-        self.register_buffer('tril',torch.tril(torch.ones(block_size,block_size)))
-    
         self.dropout = nn.Dropout(dropout)
     
     def forward(self,x):
